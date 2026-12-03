@@ -48,6 +48,35 @@ enum proto_cmd_flags {
     cmd_flag_dir = 0x02       /**< Bit 1 : l'élément est un dossier. */
 };
 
+/** @brief Longueur maximale (en octets) du nom d'une entrée de listing. */
+#define PROTO_MAX_NAME_LEN 255
+
+/**
+ * @brief Type d'une entrée dans la réponse à cmd_list (1 octet).
+ */
+enum proto_entry_type {
+    entry_file = 0x00, /**< Fichier régulier. */
+    entry_dir = 0x01   /**< Dossier. */
+};
+
+/*
+ * ---- Réponse à cmd_list ----
+ * Le serveur répond : status_ok (1 octet), puis count (uint32_t), puis count
+ * entrées, chacune au format :
+ *   type      : 1 octet (enum proto_entry_type)
+ *   size      : uint64_t (taille en octets, 0 pour un dossier)
+ *   name_len  : uint16_t (1 à PROTO_MAX_NAME_LEN)
+ *   name      : name_len octets (sans '\0')
+ *
+ * ---- Réponse à cmd_download ----
+ * Le serveur répond : status_ok (1 octet), puis total_size (uint64_t),
+ * puis le flux de chunks. total_size est le nombre d'octets utiles du flux
+ * de chunks qui suit (taille de l'archive si cmd_flag_compress est actif).
+ * En cas d'erreur, seul le statut est envoyé, sans total_size.
+ *
+ * Tous les entiers sont en big-endian.
+ */
+
 /* ---- Format d'un chunk (proposition, à confirmer par P2) ---- */
 
 /** @brief Constante de resynchronisation en tête de chunk ("FTPC"). */
