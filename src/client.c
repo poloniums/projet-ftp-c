@@ -48,7 +48,7 @@ static int parse_port(const char *str, uint16_t *port) {
  * @return 0 si OK, -1 si deux actions differentes.
  */
 static int set_action(cli_options_t *opts, cli_action_t action) {
-    if (opts->action != ACTION_NONE && opts->action != action) {
+    if (opts->action != action_NONE && opts->action != action) {
         fprintf(stderr, "Une seule action a la fois (-u, -d, -r, -i)\n");
         return -1;
     }
@@ -96,22 +96,22 @@ int cli_parse_args(int argc, char **argv, cli_options_t *opts) {
             opts->source = optarg;
             break;
         case 'u':
-            if (set_action(opts, ACTION_UPLOAD) != 0) {
+            if (set_action(opts, action_UPLOAD) != 0) {
                 return -1;
             }
             break;
         case 'd':
-            if (set_action(opts, ACTION_DOWNLOAD) != 0) {
+            if (set_action(opts, action_DOWNLOAD) != 0) {
                 return -1;
             }
             break;
         case 'r':
-            if (set_action(opts, ACTION_REMOVE) != 0) {
+            if (set_action(opts, action_REMOVE) != 0) {
                 return -1;
             }
             break;
         case 'i':
-            if (set_action(opts, ACTION_INTERACTIVE) != 0) {
+            if (set_action(opts, action_INTERACTIVE) != 0) {
                 return -1;
             }
             break;
@@ -122,14 +122,14 @@ int cli_parse_args(int argc, char **argv, cli_options_t *opts) {
             return -1;
         }
     }
-    if (opts->action == ACTION_NONE) {
-        opts->action = ACTION_INTERACTIVE;
+    if (opts->action == action_NONE) {
+        opts->action = action_INTERACTIVE;
     }
     if (opts->server == NULL) {
         fprintf(stderr, "Option -s/--server obligatoire\n");
         return -1;
     }
-    if (opts->action != ACTION_INTERACTIVE && opts->source == NULL) {
+    if (opts->action != action_INTERACTIVE && opts->source == NULL) {
         fprintf(stderr, "Option -f/--source obligatoire pour cette action\n");
         return -1;
     }

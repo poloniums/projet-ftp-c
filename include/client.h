@@ -8,11 +8,11 @@
 
 /** @brief Action demandee en ligne de commande. */
 typedef enum {
-    ACTION_NONE,
-    ACTION_UPLOAD,
-    ACTION_DOWNLOAD,
-    ACTION_REMOVE,
-    ACTION_INTERACTIVE
+    action_NONE,
+    action_UPLOAD,
+    action_DOWNLOAD,
+    action_REMOVE,
+    action_INTERACTIVE
 } cli_action_t;
 
 /** @brief Options du client apres parsing. */
