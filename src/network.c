@@ -84,18 +84,15 @@ int net_client_connect(const char *host, uint16_t port) {
     }
 
     int sockfd = -1;
-    for (struct addrinfo *rp = res; rp != NULL; rp = rp->ai_next) {
+    for (struct addrinfo *rp=res; rp!=NULL; rp=rp->ai_next) {
         sockfd = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
         if (sockfd < 0) {
             continue;
         }
 
-        /* Relance connect uniquement si interrompu avant que la tentative ne démarre */
-        int conn_res = -1;
-        do {
-            conn_res = connect(sockfd, rp->ai_addr, rp->ai_addrlen);
-        } while (conn_res < 0 && errno == EINTR);
-
+        /* Pas de relance sur EINTR : connect() continue en arrière-plan et un second
+        appel renverrait EALREADY. On passe à l'adresse suivante. */
+        int conn_res = connect(sockfd, rp->ai_addr, rp->ai_addrlen);
         if (conn_res == 0) {
             break;
         }
