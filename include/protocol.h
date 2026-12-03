@@ -1,0 +1,70 @@
+#ifndef PROTOCOL_H
+#define PROTOCOL_H
+
+#include <stdint.h>
+
+/**
+ * @file protocol.h
+ * @brief Contrat du protocole applicatif client/serveur, partagé par les 4 modules.
+ *
+ * Toutes les valeurs entières multi-octets circulent en big-endian
+ * (ordre réseau : htons/htonl à l'envoi, ntohs/ntohl à la réception).
+ */
+
+/** @brief Taille maximale autorisée (en octets) pour le mot de passe transmis. */
+#define PROTO_MAX_PASS_LEN 256
+
+/** @brief Taille maximale (en octets) d'un chemin relatif transmis. */
+#define PROTO_MAX_PATH_LEN 4096
+
+/**
+ * @brief Codes de commande (1 octet) envoyés par le client.
+ */
+enum proto_cmd {
+    cmd_auth = 0x01,     /**< Authentification (obligatoire en premier). */
+    cmd_list = 0x02,     /**< Liste le contenu d'un chemin relatif à --root. */
+    cmd_upload = 0x03,   /**< Envoi d'un fichier ou dossier vers le serveur. */
+    cmd_download = 0x04, /**< Téléchargement d'un fichier ou dossier. */
+    cmd_remove = 0x05,   /**< Suppression d'un élément sur le serveur. */
+    cmd_quit = 0x06      /**< Fermeture propre de la session. */
+};
+
+/**
+ * @brief Codes de statut (1 octet) renvoyés par le serveur.
+ */
+enum proto_status {
+    status_ok = 0x00,         /**< Succès. */
+    status_err_auth = 0x01,   /**< Mot de passe refusé. */
+    status_err_io = 0x02,     /**< Erreur d'entrée/sortie côté serveur. */
+    status_err_noent = 0x03,  /**< Élément introuvable. */
+    status_err_perm = 0x04    /**< Droits insuffisants ou chemin interdit. */
+};
+
+/**
+ * @brief Drapeaux (1 octet) des commandes upload et download.
+ */
+enum proto_cmd_flags {
+    cmd_flag_compress = 0x01, /**< Bit 0 : transfert compressé. */
+    cmd_flag_dir = 0x02       /**< Bit 1 : l'élément est un dossier. */
+};
+
+/* ---- Format d'un chunk (proposition, à confirmer par P2) ---- */
+
+/** @brief Constante de resynchronisation en tête de chunk ("FTPC"). */
+#define PROTO_CHUNK_MAGIC 0x46545043u
+
+/** @brief Taille de l'en-tête d'un chunk (magic, seq, len, flags, 3 réservés, crc32). */
+#define PROTO_CHUNK_HEADER_LEN 20
+
+/** @brief Taille utile maximale d'un chunk (en octets). */
+#define PROTO_CHUNK_MAX_PAYLOAD 16384
+
+/**
+ * @brief Drapeaux (1 octet) de l'en-tête d'un chunk.
+ */
+enum proto_chunk_flags {
+    chunk_flag_last = 0x01,       /**< Dernier chunk du flux. */
+    chunk_flag_compressed = 0x02  /**< Payload compressé. */
+};
+
+#endif /* PROTOCOL_H */
