@@ -77,7 +77,16 @@ enum proto_entry_type {
  * Tous les entiers sont en big-endian.
  */
 
-/* ---- Format d'un chunk (proposition, à confirmer par P2) ---- */
+/*
+ * ---- Format d'un chunk ----
+ * Octets  0 à  3 : magic (PROTO_CHUNK_MAGIC).
+ * Octets  4 à  7 : numéro de séquence, à partir de 0 pour chaque transfert.
+ * Octets  8 à 11 : taille du payload, de 0 à PROTO_CHUNK_MAX_PAYLOAD.
+ * Octet  12      : flags (enum proto_chunk_flags).
+ * Octets 13 à 15 : réservés, tous à zéro.
+ * Octets 16 à 19 : CRC32 du payload tel qu'il est transmis.
+ * Le payload commence à l'octet 20.
+ */
 
 /** @brief Constante de resynchronisation en tête de chunk ("FTPC"). */
 #define PROTO_CHUNK_MAGIC 0x46545043u
