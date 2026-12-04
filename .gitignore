@@ -56,3 +56,5 @@ dkms.conf
 
 client
 test_network
+obj/
+server
