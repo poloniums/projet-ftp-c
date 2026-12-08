@@ -80,4 +80,25 @@ ssize_t net_recv_all(int sockfd, void *buf, size_t len);
  */
 void net_close_socket(int *sockfd);
 
+/**
+ * @brief Convertit un entier non signé 64 bits de l'ordre hôte vers l'ordre réseau (big-endian).
+ *
+ * Utilise htonl() sur chaque mot de 32 bits afin de rester strictement portable
+ * sous C11 / POSIX.1-2008 sans dépendre d'extensions non standard (comme htobe64).
+ *
+ * @param host_value Valeur 64 bits en ordre hôte.
+ * @return Valeur 64 bits en ordre réseau (big-endian).
+ */
+uint64_t net_htonll(uint64_t host_value);
+
+/**
+ * @brief Convertit un entier non signé 64 bits de l'ordre réseau (big-endian) vers l'ordre hôte.
+ *
+ * Inverse symétrique de net_htonll().
+ *
+ * @param net_value Valeur 64 bits en ordre réseau.
+ * @return Valeur 64 bits en ordre hôte.
+ */
+uint64_t net_ntohll(uint64_t net_value);
+
 #endif /* NETWORK_H */
