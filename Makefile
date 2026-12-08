@@ -32,7 +32,7 @@ LIBS_SERVER = $(LIBS_COMMON) -lpthread
 LIBS_CLIENT = $(LIBS_COMMON) -lncurses
 
 # Executables construits (a la racine)
-TARGETS = test_network
+TARGETS = test_network test_server_client
 ifneq ($(wildcard src/server_main.c),)
 TARGETS += server
 endif
@@ -56,6 +56,9 @@ client: $(CLIENT_OBJ)
 test_network: tests/test_network.c $(COMMON_OBJ)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $^ -o $@ $(LDFLAGS) $(LIBS_COMMON)
 
+test_server_client: tests/test_server_client.c $(COMMON_OBJ)
+	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $^ -o $@ $(LDFLAGS) $(LIBS_COMMON)
+
 $(OBJ_DIR)/%.o: src/%.c | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -69,7 +72,7 @@ clean:
 	rm -rf $(OBJ_DIR)
 
 fclean: clean
-	rm -f server client test_network
+	rm -f server client test_network test_server_client
 
 re: fclean all
 
