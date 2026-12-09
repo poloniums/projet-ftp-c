@@ -8,11 +8,11 @@
 
 /** @brief Action demandee en ligne de commande. */
 typedef enum {
-    action_NONE,
-    action_UPLOAD,
-    action_DOWNLOAD,
-    action_REMOVE,
-    action_INTERACTIVE
+    action_none,
+    action_upload,
+    action_download,
+    action_remove,
+    action_interactive
 } cli_action_t;
 
 /** @brief Options du client apres parsing. */
@@ -21,6 +21,8 @@ typedef struct {
     uint16_t port;
     char *password;
     char *source;
+    char **items;
+    int item_count;
     cli_action_t action;
     bool compress;
 } cli_options_t;
