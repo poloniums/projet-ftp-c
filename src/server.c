@@ -15,12 +15,16 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 /** @brief Délai maximal (en secondes) accordé au client pour s'authentifier. */
 #define SRV_AUTH_TIMEOUT_SEC 10
 
 /** @brief Taille interne maximale d'un chemin absolu canonisé côté serveur. */
 #define SRV_PATH_BUF_SIZE 8192
+
+/** @brief Profondeur maximale de récursion lors d'une suppression de répertoire. */
+#define SRV_MAX_REMOVE_DEPTH 64u
 
 /** @brief Drapeau atomique positionné par SIGINT ou SIGTERM pour arrêter la boucle accept(). */
 static volatile sig_atomic_t g_stop_requested = 0;
@@ -138,12 +142,45 @@ static enum proto_status errno_to_proto_status(int err) {
     if (err == ENOENT || err == ENOTDIR) {
         return status_err_noent;
     }
-    if (err == EACCES || err == EPERM || err == ELOOP) {
+    if (err == EACCES || err == EPERM || err == ELOOP || err == EROFS) {
         return status_err_perm;
     }
     return status_err_io;
 }
 
+/**
+ * @brief Vérifie qu'un chemin absolu canonique se situe strictement dans root.
+ *
+ * Contrôle la frontière de répertoire afin qu'un chemin tel que "/srv/ftp2"
+ * ne soit pas accepté lorsque root vaut "/srv/ftp".
+ *
+ * @param root Chemin canonique du répertoire racine (non NULL, commence par '/').
+ * @param resolved Chemin absolu canonisé à tester (non NULL).
+ * @return true si resolved est égal à root ou contenu dans root, false sinon.
+ */
+static bool is_path_within_root(const char *root, const char *resolved) {
+    size_t root_len = strlen(root);
+
+    if (strcmp(root, "/") == 0) {
+        return resolved[0] == '/';
+    }
+
+    if (strncmp(resolved, root, root_len) == 0) {
+        return resolved[root_len] == '\0' || resolved[root_len] == '/';
+    }
+
+    return false;
+}
+
+/**
+ * @brief Résout et valide un chemin relatif à l'intérieur du répertoire racine.
+ *
+ * @param root Chemin canonique du répertoire racine du serveur (non NULL).
+ * @param rel_path Chemin relatif demandé par le client (non NULL).
+ * @param out Tampon recevant le chemin absolu canonique (non NULL).
+ * @param out_size Taille totale du tampon out en octets.
+ * @return 0 si le chemin est valide et confiné dans root, -1 sinon.
+ */
 /**
  * @brief Résout et valide un chemin relatif à l'intérieur du répertoire racine.
  *
@@ -159,7 +196,7 @@ int srv_resolve_path(const char *root, const char *rel_path, char *out, size_t o
         return -1;
     }
 
-    /* Ignorer les '/' initiaux pour traiter le chemin relativement à root */
+    /* Ignorer les '/' initiaux pour traiter le chemin relativement à root (ex: LIST "/") */
     const char *trimmed = rel_path;
     while (*trimmed == '/') {
         trimmed++;
@@ -187,16 +224,7 @@ int srv_resolve_path(const char *root, const char *rel_path, char *out, size_t o
     }
 
     /* Vérification stricte de confinement dans root (avec frontière de répertoire) */
-    size_t root_len = strlen(root);
-    bool inside = false;
-
-    if (strcmp(root, "/") == 0) {
-        inside = (resolved[0] == '/');
-    } else if (strncmp(resolved, root, root_len) == 0) {
-        inside = (resolved[root_len] == '\0' || resolved[root_len] == '/');
-    }
-
-    if (!inside) {
+    if (!is_path_within_root(root, resolved)) {
         free(resolved);
         errno = EACCES;
         return -1;
@@ -213,6 +241,172 @@ int srv_resolve_path(const char *root, const char *rel_path, char *out, size_t o
     free(resolved);
     return 0;
 }
+
+/**
+ * @brief Résout et valide le chemin cible d'une suppression sans suivre le lien final.
+ *
+ * @param root Chemin canonique du répertoire racine du serveur (non NULL).
+ * @param rel_path Chemin relatif demandé par le client (non NULL).
+ * @param out Tampon recevant le chemin absolu de la cible (non NULL).
+ * @param out_size Taille totale du tampon out en octets.
+ * @return 0 si la cible est valide et supprimable, -1 sinon.
+ */
+int srv_resolve_remove_target(const char *root, const char *rel_path, char *out, size_t out_size) {
+    if (root == NULL || root[0] != '/' || rel_path == NULL || out == NULL || out_size == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* Refuser tout chemin vide ou commençant par '/' (chemin absolu interdit pour REMOVE) */
+    if (rel_path[0] == '\0' || rel_path[0] == '/') {
+        errno = EACCES;
+        return -1;
+    }
+
+    const char *trimmed = rel_path;
+
+    /* Supprimer les éventuels '/' finaux (ex: "dossier/" -> "dossier") */
+    size_t trimmed_len = strlen(trimmed);
+    while (trimmed_len > 0 && trimmed[trimmed_len - 1] == '/') {
+        trimmed_len--;
+    }
+
+    if (trimmed_len == 0 || trimmed_len >= SRV_PATH_BUF_SIZE) {
+        errno = (trimmed_len == 0) ? EACCES : ENAMETOOLONG;
+        return -1;
+    }
+
+    char clean_rel[SRV_PATH_BUF_SIZE];
+    memcpy(clean_rel, trimmed, trimmed_len);
+    clean_rel[trimmed_len] = '\0';
+
+    /* Séparation en dossier parent et composant final */
+    const char *parent_rel = ".";
+    const char *base_name = clean_rel;
+    char *last_slash = strrchr(clean_rel, '/');
+
+    if (last_slash != NULL) {
+        *last_slash = '\0';
+        parent_rel = (clean_rel[0] != '\0') ? clean_rel : ".";
+        base_name = last_slash + 1;
+    }
+
+    /* Interdire la suppression de "." ou ".." */
+    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0) {
+        errno = EACCES;
+        return -1;
+    }
+
+    /* Canoniser uniquement le répertoire parent via srv_resolve_path */
+    char resolved_parent[SRV_PATH_BUF_SIZE];
+    if (srv_resolve_path(root, parent_rel, resolved_parent, sizeof(resolved_parent)) < 0) {
+        return -1;
+    }
+
+    /* Reconstruire le chemin complet de la cible sans déréférencer base_name */
+    int written = 0;
+    if (strcmp(resolved_parent, "/") == 0) {
+        written = snprintf(out, out_size, "/%s", base_name);
+    } else {
+        written = snprintf(out, out_size, "%s/%s", resolved_parent, base_name);
+    }
+
+    if (written < 0 || (size_t)written >= out_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    /* Ultime garde-fou : la cible ne doit jamais être la racine elle-même */
+    if (strcmp(out, root) == 0) {
+        errno = EACCES;
+        return -1;
+    }
+
+    return 0;
+}
+
+/**
+ * @brief Supprime récursivement un fichier, un lien symbolique ou une arborescence.
+ *
+ * Utilise lstat() pour ne jamais suivre les liens symboliques (un lien est
+ * supprimé par unlink() sans toucher à sa cible). Limite la profondeur de
+ * récursion à SRV_MAX_REMOVE_DEPTH pour éviter tout débordement de pile.
+ *
+ * @param path Chemin absolu de l'élément à supprimer (non NULL).
+ * @param depth Profondeur courante de récursion (0 à l'appel initial).
+ * @return 0 en cas de succès, -1 en cas d'erreur (errno est préservé).
+ */
+static int srv_remove_recursive(const char *path, unsigned int depth) {
+    if (path == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (depth > SRV_MAX_REMOVE_DEPTH) {
+        errno = ELOOP;
+        return -1;
+    }
+
+    struct stat st;
+    if (lstat(path, &st) < 0) {
+        return -1;
+    }
+
+    /* Tout élément autre qu'un vrai répertoire (fichier, lien symbolique, FIFO, etc.) */
+    if (!S_ISDIR(st.st_mode)) {
+        return unlink(path);
+    }
+
+    DIR *dir = opendir(path);
+    if (dir == NULL) {
+        return -1;
+    }
+
+    errno = 0;
+    struct dirent *ent = NULL;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+            continue;
+        }
+
+        char child_path[SRV_PATH_BUF_SIZE];
+        int written = 0;
+        if (strcmp(path, "/") == 0) {
+            written = snprintf(child_path, sizeof(child_path), "/%s", ent->d_name);
+        } else {
+            written = snprintf(child_path, sizeof(child_path), "%s/%s", path, ent->d_name);
+        }
+
+        if (written < 0 || (size_t)written >= sizeof(child_path)) {
+            closedir(dir);
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+
+        if (srv_remove_recursive(child_path, depth + 1u) < 0) {
+            int saved_errno = errno;
+            closedir(dir);
+            errno = saved_errno;
+            return -1;
+        }
+
+        errno = 0;
+    }
+
+    if (errno != 0) {
+        int saved_errno = errno;
+        closedir(dir);
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (closedir(dir) < 0) {
+        return -1;
+    }
+
+    return rmdir(path);
+}
+
 
 /**
  * @brief Évalue si une entrée de répertoire est valide et récupère ses métadonnées.
@@ -476,6 +670,89 @@ int srv_authenticate(int client_fd, const srv_config_t *cfg) {
 }
 
 /**
+ * @brief Copie un chemin dans un tampon de log en neutralisant les caractères de contrôle.
+ *
+ * Remplace tout octet < 0x20 ou égal à 0x7F (notamment '\n', '\r', '\0', codes ANSI)
+ * par '?' afin de prévenir l'injection de journaux (log injection).
+ *
+ * @param src Chaîne source à nettoyer (non NULL).
+ * @param dst Tampon de destination (non NULL).
+ * @param dst_size Taille totale du tampon dst en octets (> 0).
+ */
+static void sanitize_path_for_log(const char *src, char *dst, size_t dst_size) {
+    size_t i = 0;
+    for (; i + 1 < dst_size && src[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        dst[i] = (c < 0x20u || c == 0x7Fu) ? '?' : (char)c;
+    }
+    dst[i] = '\0';
+}
+
+/**
+ * @brief Traite la requête cmd_remove envoyée par un client authentifié.
+ *
+ * Lit path_len (uint16_t big-endian), rejette immédiatement toute longueur nulle
+ * ou supérieure à PROTO_MAX_PATH_LEN en fermant la session (flux désynchronisé),
+ * lit le chemin relatif, valide la cible via srv_resolve_remove_target(), puis
+ * supprime l'élément récursivement via srv_remove_recursive().
+ *
+ * @param client_fd Descripteur de socket du client.
+ * @param cfg Configuration validée du serveur (non NULL).
+ * @return 0 si la session peut continuer, -1 si une erreur réseau ou de cadrage
+ *         impose la fermeture immédiate de la connexion.
+ */
+static int srv_handle_remove(int client_fd, const srv_config_t *cfg) {
+    uint16_t net_path_len = 0;
+    if (net_recv_all(client_fd, &net_path_len, sizeof(net_path_len)) != (ssize_t)sizeof(net_path_len)) {
+        return -1;
+    }
+
+    uint16_t path_len = ntohs(net_path_len);
+    if (path_len == 0 || path_len > PROTO_MAX_PATH_LEN) {
+        fprintf(stderr, "[Serveur] Longueur de chemin REMOVE invalide (%u octets), fermeture session.\n",
+                (unsigned int)path_len);
+        (void)send_status(client_fd, status_err_perm);
+        return -1;
+    }
+
+    char rel_path[PROTO_MAX_PATH_LEN + 1];
+    memset(rel_path, 0, sizeof(rel_path));
+
+    if (net_recv_all(client_fd, rel_path, path_len) != (ssize_t)path_len) {
+        return -1;
+    }
+    rel_path[path_len] = '\0';
+
+    /* Rejeter tout octet nul embarqué avant de traiter rel_path comme chaîne C */
+    if (memchr(rel_path, '\0', path_len) != NULL) {
+        fprintf(stderr, "[Serveur] Octet nul detecte dans le chemin REMOVE.\n");
+        return send_status(client_fd, status_err_perm);
+    }
+
+    char safe_log[256];
+    sanitize_path_for_log(rel_path, safe_log, sizeof(safe_log));
+
+    char target_path[SRV_PATH_BUF_SIZE];
+    if (srv_resolve_remove_target(cfg->root, rel_path, target_path, sizeof(target_path)) < 0) {
+        enum proto_status st = errno_to_proto_status(errno);
+        fprintf(stderr, "[Serveur] REMOVE refuse pour '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)st);
+        return send_status(client_fd, st);
+    }
+
+    if (srv_remove_recursive(target_path, 0u) < 0) {
+        int saved_errno = errno;
+        enum proto_status st = errno_to_proto_status(saved_errno);
+        fprintf(stderr, "[Serveur] Echec REMOVE sur '%s' : %s.\n",
+                safe_log, strerror(saved_errno));
+        return send_status(client_fd, st);
+    }
+
+    printf("[Serveur] REMOVE reussi : '%s'.\n", safe_log);
+    return send_status(client_fd, status_ok);
+}
+
+/**
  * @brief Gère l'intégralité de la session d'un client connecté.
  *
  * @param client_fd Descripteur de socket du client connecté.
@@ -513,21 +790,18 @@ int srv_handle_client(int client_fd, const srv_config_t *cfg) {
 
             case cmd_upload:
                 /* TODO (Jalon suivant - Yann) : transfert montant par chunks (trf_recv_*) */
-                if (send_status(client_fd, status_err_io) < 0) {
-                    return -1;
-                }
-                break;
+                fprintf(stderr, "[Serveur] Commande UPLOAD non encore implementee, fermeture session.\n");
+                (void)send_status(client_fd, status_err_io);
+                return -1;
 
             case cmd_download:
                 /* TODO (Jalon suivant - Yann) : transfert descendant par chunks (trf_send_*) */
-                if (send_status(client_fd, status_err_io) < 0) {
-                    return -1;
-                }
-                break;
+                fprintf(stderr, "[Serveur] Commande DOWNLOAD non encore implementee, fermeture session.\n");
+                (void)send_status(client_fd, status_err_io);
+                return -1;
 
             case cmd_remove:
-                /* TODO (Jalon suivant - Paul-Andre) : suppression recursive securisee via srv_resolve_path() */
-                if (send_status(client_fd, status_err_io) < 0) {
+                if (srv_handle_remove(client_fd, cfg) < 0) {
                     return -1;
                 }
                 break;
