@@ -66,6 +66,7 @@ test: STRICT=1
 test: all
 	./test_network
 	./tests/run_test_remove.sh
+	./tests/run_test_integration.sh
 
 valgrind: all
 	valgrind --leak-check=full --show-leak-kinds=all $(PROG) $(ARGS)
