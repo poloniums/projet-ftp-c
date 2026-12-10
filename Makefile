@@ -1,5 +1,5 @@
 # Makefile du projet FTP (C / ncurses)
-# Usage : make | make STRICT=1 | make clean | make fclean | make re
+# Usage : make | make STRICT=1 | make test | make clean | make fclean | make re
 #         make valgrind PROG=./test_network ARGS="..."
 
 CC      = gcc
@@ -43,7 +43,7 @@ endif
 PROG ?= ./test_network
 ARGS ?=
 
-.PHONY: all clean fclean re valgrind
+.PHONY: all test clean fclean re valgrind
 
 all: $(TARGETS)
 
@@ -53,10 +53,7 @@ server: $(SERVER_OBJ)
 client: $(CLIENT_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) $(LIBS_CLIENT)
 
-test_network: tests/test_network.c $(COMMON_OBJ)
-	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $^ -o $@ $(LDFLAGS) $(LIBS_COMMON)
-
-test_server_client: tests/test_server_client.c $(COMMON_OBJ)
+test_%: tests/test_%.c $(COMMON_OBJ)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $^ -o $@ $(LDFLAGS) $(LIBS_COMMON)
 
 $(OBJ_DIR)/%.o: src/%.c | $(OBJ_DIR)
@@ -65,6 +62,11 @@ $(OBJ_DIR)/%.o: src/%.c | $(OBJ_DIR)
 $(OBJ_DIR):
 	mkdir -p $(OBJ_DIR)
 
+test: STRICT=1
+test: all
+	./test_network
+	./tests/run_test_remove.sh
+
 valgrind: all
 	valgrind --leak-check=full --show-leak-kinds=all $(PROG) $(ARGS)
 
@@ -72,7 +74,7 @@ clean:
 	rm -rf $(OBJ_DIR)
 
 fclean: clean
-	rm -f server client test_network test_server_client
+	rm -f server client test_*
 
 re: fclean all
 
