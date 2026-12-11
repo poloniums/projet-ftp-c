@@ -197,3 +197,33 @@ void net_close_socket(int *sockfd) {
         perror("close");
     }
 }
+
+/**
+ * @brief Convertit un entier non signé 64 bits de l'ordre hôte vers l'ordre réseau (big-endian).
+ *
+ * @param host_value Valeur 64 bits en ordre hôte.
+ * @return Valeur 64 bits en ordre réseau (big-endian).
+ */
+uint64_t net_htonll(uint64_t host_value) {
+    /* Sur machine big-endian, htonl(1) == 1 : aucune inversion nécessaire */
+    if (htonl(1u) == 1u) {
+        return host_value;
+    }
+
+    uint32_t high = htonl((uint32_t)(host_value >> 32));
+    uint32_t low = htonl((uint32_t)(host_value & 0xFFFFFFFFULL));
+
+    /* En mémoire (little-endian), high occupe les 4 premiers octets et low les 4 suivants */
+    return ((uint64_t)low << 32) | (uint64_t)high;
+}
+
+/**
+ * @brief Convertit un entier non signé 64 bits de l'ordre réseau (big-endian) vers l'ordre hôte.
+ *
+ * @param net_value Valeur 64 bits en ordre réseau.
+ * @return Valeur 64 bits en ordre hôte.
+ */
+uint64_t net_ntohll(uint64_t net_value) {
+    return net_htonll(net_value);
+}
+

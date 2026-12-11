@@ -9,7 +9,9 @@ int main(int argc, char **argv) {
         cli_print_usage(argv[0]);
         return ret < 0 ? 1 : 0;
     }
-    printf("serveur=%s port=%d action=%d compress=%d\n",
-           opts.server, opts.port, opts.action, opts.compress);
-    return 0;
+    if (opts.action == action_interactive) {
+        fprintf(stderr, "Mode interactif : pas encore implemente\n");
+        return 0;
+    }
+    return cli_run_batch(&opts);
 }

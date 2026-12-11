@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,38 @@
 
 #define TEST_PORT 2121
 #define PAYLOAD_SIZE 65536
+
+/**
+ * @brief Valide la conversion 64 bits hôte <-> réseau (net_htonll / net_ntohll).
+ */
+static void test_endian64(void) {
+    uint64_t samples[] = {
+        0ULL,
+        1ULL,
+        0xFFFFFFFFULL,
+        0x100000000ULL,
+        0x0102030405060708ULL,
+        UINT64_MAX
+    };
+    size_t count = sizeof(samples) / sizeof(samples[0]);
+
+    for (size_t i=0; i<count; ++i) {
+        uint64_t net_val = net_htonll(samples[i]);
+        uint64_t host_val = net_ntohll(net_val);
+        assert(host_val == samples[i]);
+    }
+
+    /* Vérification de la représentation exacte en mémoire (octets réseau) */
+    uint64_t encoded = net_htonll(0x0102030405060708ULL);
+    uint8_t bytes[8];
+    memcpy(bytes, &encoded, sizeof(bytes));
+
+    for (uint8_t i=0; i<8; ++i) {
+        assert(bytes[i] == (uint8_t)(i + 1u));
+    }
+
+    printf("OK : tests net_htonll / net_ntohll reussis.\n");
+}
 
 /**
  * @brief Exécute le mini-serveur d'écho pour valider net_server_init et net_recv_all.
@@ -134,6 +167,8 @@ static int run_echo_client(void) {
  * @return 0 si tous les tests réussissent, 1 sinon.
  */
 int main(void) {
+    test_endian64();
+
     /* La socket est créée avant fork() pour garantir qu'elle écoute déjà */
     int server_fd = net_server_init(TEST_PORT);
     if (server_fd < 0) {
