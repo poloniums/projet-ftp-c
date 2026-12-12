@@ -58,3 +58,5 @@ client
 test_network
 obj/
 server
+
+/test_*
