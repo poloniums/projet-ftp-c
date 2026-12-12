@@ -66,6 +66,29 @@ int srv_resolve_path(const char *root, const char *rel_path, char *out, size_t o
 int srv_resolve_remove_target(const char *root, const char *rel_path, char *out, size_t out_size);
 
 /**
+ * @brief Résout et valide le chemin cible d'un téléversement (cmd_upload).
+ *
+ * Sépare le chemin relatif en répertoire parent et composant final, canonise
+ * uniquement le parent via srv_resolve_path() (qui applique realpath() et
+ * contrôle le confinement strict dans root), vérifie que le parent est bien
+ * un dossier existant, puis rattache le nom final sans le déréférencer.
+ * Si la cible existe déjà, autorise uniquement l'écrasement d'un fichier
+ * régulier (refuse les dossiers, liens symboliques et fichiers spéciaux).
+ * Vérifie enfin que le chemin résultant augmenté du suffixe temporaire
+ * ".part.XXXXXX" tient dans PATH_MAX et dans out_size.
+ *
+ * @param root Chemin canonique du répertoire racine du serveur (non NULL).
+ * @param rel_path Chemin relatif demandé par le client (non NULL).
+ * @param out Tampon recevant le chemin absolu de destination (non NULL).
+ * @param out_size Taille totale du tampon out en octets.
+ * @return 0 si la destination est valide, -1 sinon (errno est positionné :
+ *         ENOENT si le parent n'existe pas, ENOTDIR si le parent n'est pas
+ *         un dossier, EACCES si hors racine, lien symbolique ou dossier cible,
+ *         ENAMETOOLONG si le chemin ou son fichier temporaire dépasse PATH_MAX).
+ */
+int srv_resolve_upload_target(const char *root, const char *rel_path, char *out, size_t out_size);
+
+/**
  * @brief Authentifie un client fraîchement connecté selon le protocole FTP.
  *
  * Applique un délai maximal de réception (SO_RCVTIMEO) durant la poignée de

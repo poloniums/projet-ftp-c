@@ -3,6 +3,10 @@
 #include "network.h"
 #include "protocol.h"
 #include "server.h"
+#include "network.h"
+#include "protocol.h"
+#include "server.h"
+#include "transfer.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -19,6 +23,9 @@
 
 /** @brief Délai maximal (en secondes) accordé au client pour s'authentifier. */
 #define SRV_AUTH_TIMEOUT_SEC 10
+
+/** @brief Délai maximal (en secondes) d'attente réseau lors d'un transfert de chunks. */
+#define SRV_TRANSFER_TIMEOUT_SEC 30
 
 /** @brief Taille interne maximale d'un chemin absolu canonisé côté serveur. */
 #define SRV_PATH_BUF_SIZE 8192
@@ -319,6 +326,110 @@ int srv_resolve_remove_target(const char *root, const char *rel_path, char *out,
     /* Ultime garde-fou : la cible ne doit jamais être la racine elle-même */
     if (strcmp(out, root) == 0) {
         errno = EACCES;
+        return -1;
+    }
+
+    return 0;
+}
+
+/**
+ * @brief Résout et valide le chemin cible d'un téléversement (cmd_upload).
+ *
+ * @param root Chemin canonique du répertoire racine du serveur (non NULL).
+ * @param rel_path Chemin relatif demandé par le client (non NULL).
+ * @param out Tampon recevant le chemin absolu de destination (non NULL).
+ * @param out_size Taille totale du tampon out en octets.
+ * @return 0 si la destination est valide, -1 sinon (errno est positionné).
+ */
+int srv_resolve_upload_target(const char *root, const char *rel_path, char *out, size_t out_size) {
+    if (root == NULL || root[0] != '/' || rel_path == NULL || out == NULL || out_size == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* Refuser chemin vide, chemin absolu ('/...') ou chemin se terminant par '/' (dossier) */
+    size_t rel_len = strlen(rel_path);
+    if (rel_len == 0 || rel_path[0] == '/' || rel_path[rel_len - 1] == '/') {
+        errno = EACCES;
+        return -1;
+    }
+
+    if (rel_len >= SRV_PATH_BUF_SIZE) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    char clean_rel[SRV_PATH_BUF_SIZE];
+    memcpy(clean_rel, rel_path, rel_len + 1);
+
+    /* Séparation en répertoire parent et composant final */
+    const char *parent_rel = ".";
+    const char *base_name = clean_rel;
+    char *last_slash = strrchr(clean_rel, '/');
+
+    if (last_slash != NULL) {
+        *last_slash = '\0';
+        parent_rel = (clean_rel[0] != '\0') ? clean_rel : ".";
+        base_name = last_slash + 1;
+    }
+
+    /* Interdire "." ou ".." comme nom de fichier cible */
+    if (base_name[0] == '\0' || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0) {
+        errno = EACCES;
+        return -1;
+    }
+
+    /* Canoniser le parent : échoue avec ENOENT s'il n'existe pas, EACCES s'il sort de root */
+    char resolved_parent[SRV_PATH_BUF_SIZE];
+    if (srv_resolve_path(root, parent_rel, resolved_parent, sizeof(resolved_parent)) < 0) {
+        return -1;
+    }
+
+    /* Vérifier que le parent canonisé est bien un répertoire */
+    struct stat parent_st;
+    if (stat(resolved_parent, &parent_st) < 0) {
+        return -1;
+    }
+    if (!S_ISDIR(parent_st.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+
+    /* Construire le chemin complet sans déréférencer le composant final */
+    int written = 0;
+    if (strcmp(resolved_parent, "/") == 0) {
+        written = snprintf(out, out_size, "/%s", base_name);
+    } else {
+        written = snprintf(out, out_size, "%s/%s", resolved_parent, base_name);
+    }
+
+    if (written < 0 || (size_t)written >= out_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    /* Vérifier que cible + ".part.XXXXXX" (12 octets) tient dans PATH_MAX */
+    size_t final_len = (size_t)written;
+    size_t suffix_len = strlen(".part.XXXXXX");
+    if (final_len + suffix_len >= PATH_MAX) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    /* Garde-fou : la cible ne doit jamais être la racine elle-même */
+    if (strcmp(out, root) == 0) {
+        errno = EACCES;
+        return -1;
+    }
+
+    /* Si la cible existe déjà, lstat() inspecte l'entrée sans suivre les liens symboliques */
+    struct stat target_st;
+    if (lstat(out, &target_st) == 0) {
+        if (!S_ISREG(target_st.st_mode)) {
+            errno = EACCES;
+            return -1;
+        }
+    } else if (errno != ENOENT) {
         return -1;
     }
 
@@ -753,6 +864,256 @@ static int srv_handle_remove(int client_fd, const srv_config_t *cfg) {
 }
 
 /**
+ * @brief Traite la requête cmd_download envoyée par un client authentifié.
+ *
+ * Lit l'intégralité de la requête (flags, path_len, chemin relatif) avant
+ * toute validation sémantique afin de garder le flux TCP synchronisé.
+ * Envoie status_ok suivi de total_size (big-endian) et du flux de chunks via
+ * trf_send_file(). Dès que status_ok est émis, toute erreur impose la fermeture
+ * immédiate de la session (retour -1).
+ *
+ * @param client_fd Descripteur de socket du client connecté.
+ * @param cfg Configuration validée du serveur (non NULL).
+ * @return 0 si la session peut continuer, -1 si elle doit être fermée.
+ */
+static int srv_handle_download(int client_fd, const srv_config_t *cfg) {
+    if (client_fd < 0 || cfg == NULL || cfg->root == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* 1. Lecture de l'en-tête fixe de la requête : flags (1) + path_len (2) */
+    uint8_t flags = 0;
+    if (net_recv_all(client_fd, &flags, sizeof(flags)) != (ssize_t)sizeof(flags)) {
+        return -1;
+    }
+
+    uint16_t net_path_len = 0;
+    if (net_recv_all(client_fd, &net_path_len, sizeof(net_path_len)) != (ssize_t)sizeof(net_path_len)) {
+        return -1;
+    }
+
+    uint16_t path_len = ntohs(net_path_len);
+    if (path_len == 0 || path_len > PROTO_MAX_PATH_LEN) {
+        fprintf(stderr, "[Serveur] Longueur de chemin DOWNLOAD invalide (%u octets), fermeture session.\n",
+                (unsigned int)path_len);
+        (void)send_status(client_fd, status_err_perm);
+        return -1;
+    }
+
+    /* 2. Lecture complète du chemin relatif pour maintenir la synchronisation TCP */
+    char rel_path[PROTO_MAX_PATH_LEN + 1];
+    memset(rel_path, 0, sizeof(rel_path));
+
+    if (net_recv_all(client_fd, rel_path, path_len) != (ssize_t)path_len) {
+        return -1;
+    }
+    rel_path[path_len] = '\0';
+
+    /* 3. Validations applicatives (le flux est synchronisé : retour 0 sur erreur) */
+    if (memchr(rel_path, '\0', path_len) != NULL) {
+        fprintf(stderr, "[Serveur] Octet nul detecte dans le chemin DOWNLOAD.\n");
+        return send_status(client_fd, status_err_perm);
+    }
+
+    char safe_log[256];
+    sanitize_path_for_log(rel_path, safe_log, sizeof(safe_log));
+
+    if (flags != 0u) {
+        fprintf(stderr, "[Serveur] Drapeaux DOWNLOAD non supportes (0x%02x) pour '%s'.\n",
+                (unsigned int)flags, safe_log);
+        return send_status(client_fd, status_err_io);
+    }
+
+    if (rel_path[0] == '/') {
+        fprintf(stderr, "[Serveur] Chemin absolu DOWNLOAD refuse pour '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)status_err_perm);
+        return send_status(client_fd, status_err_perm);
+    }
+
+    char resolved_path[SRV_PATH_BUF_SIZE];
+    if (srv_resolve_path(cfg->root, rel_path, resolved_path, sizeof(resolved_path)) < 0) {
+        enum proto_status st = errno_to_proto_status(errno);
+        fprintf(stderr, "[Serveur] DOWNLOAD refuse pour '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)st);
+        return send_status(client_fd, st);
+    }
+
+    struct stat st;
+    if (stat(resolved_path, &st) < 0) {
+        enum proto_status proto_st = errno_to_proto_status(errno);
+        fprintf(stderr, "[Serveur] Echec stat() DOWNLOAD sur '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)proto_st);
+        return send_status(client_fd, proto_st);
+    }
+
+    if (!S_ISREG(st.st_mode)) {
+        fprintf(stderr, "[Serveur] Cible DOWNLOAD non reguliere pour '%s'.\n", safe_log);
+        return send_status(client_fd, status_err_io);
+    }
+
+    if (access(resolved_path, R_OK) < 0) {
+        enum proto_status proto_st = errno_to_proto_status(errno);
+        fprintf(stderr, "[Serveur] Fichier DOWNLOAD illisible '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)proto_st);
+        return send_status(client_fd, proto_st);
+    }
+
+    if (st.st_size < 0) {
+        return send_status(client_fd, status_err_io);
+    }
+
+    /* 4. Point de non-retour : envoi de status_ok + total_size + flux de chunks */
+    uint64_t total_size = (uint64_t)st.st_size;
+    uint64_t net_total_size = net_htonll(total_size);
+
+    if (send_status(client_fd, status_ok) < 0) {
+        return -1;
+    }
+
+    if (net_send_all(client_fd, &net_total_size, sizeof(net_total_size)) != (ssize_t)sizeof(net_total_size)) {
+        return -1;
+    }
+
+    int trf_rc = trf_send_file(client_fd, resolved_path, false, NULL, NULL);
+    if (trf_rc < 0) {
+        fprintf(stderr, "[Serveur] Erreur transfert DOWNLOAD pour '%s' : %s.\n",
+                safe_log, strerror(-trf_rc));
+        return -1;
+    }
+
+    printf("[Serveur] DOWNLOAD reussi : '%s' (%llu octets).\n",
+           safe_log, (unsigned long long)total_size);
+    return 0;
+}
+
+/**
+ * @brief Traite la requête cmd_upload envoyée par un client authentifié.
+ *
+ * Lit l'en-tête de requête (flags, path_len) et rejette toute longueur nulle
+ * ou supérieure à PROTO_MAX_PATH_LEN avant de lire le chemin (session
+ * désynchronisée, retour -1). Une fois path_len octets lus, la session reste
+ * synchronisée : toute erreur de validation (octet nul, flags != 0, cible
+ * invalide) renvoie un code d'erreur (Réponse 1) et laisse la session active
+ * (retour 0). Si la destination est acceptée, envoie status_ok (Réponse 1),
+ * applique un timeout de réception durant trf_recv_file(), restaure le réglage
+ * précédent de SO_RCVTIMEO sur tous les chemins de sortie, puis envoie le
+ * statut final (Réponse 2).
+ *
+ * @param client_fd Descripteur de socket du client connecté.
+ * @param cfg Configuration validée du serveur (non NULL).
+ * @return 0 si la session peut continuer, -1 si elle doit être fermée.
+ */
+static int srv_handle_upload(int client_fd, const srv_config_t *cfg) {
+    if (client_fd < 0 || cfg == NULL || cfg->root == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    /* 1. Lecture de l'en-tête fixe : flags (1 octet) + path_len (2 octets) */
+    uint8_t flags = 0;
+    if (net_recv_all(client_fd, &flags, sizeof(flags)) != (ssize_t)sizeof(flags)) {
+        return -1;
+    }
+
+    uint16_t net_path_len = 0;
+    if (net_recv_all(client_fd, &net_path_len, sizeof(net_path_len)) != (ssize_t)sizeof(net_path_len)) {
+        return -1;
+    }
+
+    uint16_t path_len = ntohs(net_path_len);
+    if (path_len == 0 || path_len > PROTO_MAX_PATH_LEN) {
+        fprintf(stderr, "[Serveur] Longueur de chemin UPLOAD invalide (%u octets), fermeture session.\n",
+                (unsigned int)path_len);
+        (void)send_status(client_fd, status_err_perm);
+        return -1;
+    }
+
+    /* 2. Lecture intégrale du chemin relatif dans un tampon fixe sur la pile */
+    char rel_path[PROTO_MAX_PATH_LEN + 1];
+    memset(rel_path, 0, sizeof(rel_path));
+
+    if (net_recv_all(client_fd, rel_path, path_len) != (ssize_t)path_len) {
+        return -1;
+    }
+    rel_path[path_len] = '\0';
+
+    /* 3. Validations avant transfert (flux synchronisé : retour 0 sur refus) */
+    if (memchr(rel_path, '\0', path_len) != NULL) {
+        fprintf(stderr, "[Serveur] Octet nul detecte dans le chemin UPLOAD.\n");
+        return send_status(client_fd, status_err_perm);
+    }
+
+    char safe_log[256];
+    sanitize_path_for_log(rel_path, safe_log, sizeof(safe_log));
+
+    if (flags != 0u) {
+        fprintf(stderr, "[Serveur] Drapeaux UPLOAD non supportes (0x%02x) pour '%s'.\n",
+                (unsigned int)flags, safe_log);
+        return send_status(client_fd, status_err_io);
+    }
+
+    char target_path[SRV_PATH_BUF_SIZE];
+    if (srv_resolve_upload_target(cfg->root, rel_path, target_path, sizeof(target_path)) < 0) {
+        enum proto_status st = errno_to_proto_status(errno);
+        fprintf(stderr, "[Serveur] UPLOAD refuse pour '%s' (statut 0x%02x).\n",
+                safe_log, (unsigned int)st);
+        return send_status(client_fd, st);
+    }
+
+    /* 4. Sauvegarde du SO_RCVTIMEO courant avant d'armer le timeout de transfert */
+    struct timeval prev_tv;
+    socklen_t prev_tv_len = sizeof(prev_tv);
+    bool has_prev_tv = (getsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &prev_tv, &prev_tv_len) == 0);
+
+    /* 5. Réponse 1 : acceptation de la destination avant réception des chunks */
+    if (send_status(client_fd, status_ok) < 0) {
+        return -1;
+    }
+
+    if (set_recv_timeout(client_fd, SRV_TRANSFER_TIMEOUT_SEC) < 0) {
+        perror("setsockopt(SO_RCVTIMEO upload)");
+        (void)send_status(client_fd, status_err_io);
+        return -1;
+    }
+
+    /* 6. Réception du flux de chunks via trf_recv_file */
+    int trf_rc = trf_recv_file(client_fd, target_path, NULL, NULL);
+
+    /* 7. Restauration systématique du SO_RCVTIMEO précédent */
+    if (has_prev_tv) {
+        if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &prev_tv, sizeof(prev_tv)) < 0) {
+            perror("setsockopt(SO_RCVTIMEO restore)");
+            if (trf_rc == 0) {
+                (void)send_status(client_fd, status_err_io);
+            }
+            return -1;
+        }
+    } else {
+        (void)set_recv_timeout(client_fd, 0);
+    }
+
+    /* 8. Réponse 2 : statut final */
+    if (trf_rc < 0) {
+        int trf_err = -trf_rc;
+        enum proto_status err_st = (trf_err == EACCES || trf_err == EPERM)
+                                   ? status_err_perm
+                                   : status_err_io;
+        fprintf(stderr, "[Serveur] Echec transfert UPLOAD pour '%s' : %s.\n",
+                safe_log, strerror(trf_err));
+        (void)send_status(client_fd, err_st);
+        return -1;
+    }
+
+    if (send_status(client_fd, status_ok) < 0) {
+        return -1;
+    }
+
+    printf("[Serveur] UPLOAD reussi : '%s'.\n", safe_log);
+    return 0;
+}
+
+/**
  * @brief Gère l'intégralité de la session d'un client connecté.
  *
  * @param client_fd Descripteur de socket du client connecté.
@@ -789,16 +1150,16 @@ int srv_handle_client(int client_fd, const srv_config_t *cfg) {
                 break;
 
             case cmd_upload:
-                /* TODO (Jalon suivant - Yann) : transfert montant par chunks (trf_recv_*) */
-                fprintf(stderr, "[Serveur] Commande UPLOAD non encore implementee, fermeture session.\n");
-                (void)send_status(client_fd, status_err_io);
-                return -1;
+                if (srv_handle_upload(client_fd, cfg) < 0) {
+                    return -1;
+                }
+                break;
 
             case cmd_download:
-                /* TODO (Jalon suivant - Yann) : transfert descendant par chunks (trf_send_*) */
-                fprintf(stderr, "[Serveur] Commande DOWNLOAD non encore implementee, fermeture session.\n");
-                (void)send_status(client_fd, status_err_io);
-                return -1;
+                if (srv_handle_download(client_fd, cfg) < 0) {
+                    return -1;
+                }
+                break;
 
             case cmd_remove:
                 if (srv_handle_remove(client_fd, cfg) < 0) {
