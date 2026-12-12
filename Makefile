@@ -56,6 +56,9 @@ client: $(CLIENT_OBJ)
 test_%: tests/test_%.c $(COMMON_OBJ)
 	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) $^ -o $@ $(LDFLAGS) $(LIBS_COMMON)
 
+test_remove: tests/test_remove.c obj/network.o
+	$(CC) $(CFLAGS) $^ -o $@
+
 $(OBJ_DIR)/%.o: src/%.c | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
