@@ -36,7 +36,7 @@ typedef void (*trf_progress_cb)(size_t bytes_done, size_t bytes_total,
  *
  * @param sockfd Socket connectée, déjà authentifiée.
  * @param local_path Chemin du fichier à envoyer (non NULL).
- * @param compress Compression demandée (pas encore supportée : -ENOTSUP).
+ * @param compress Compression demandée (flux zlib si vrai).
  * @param cb Callback de progression, peut être NULL (aucune notification).
  * @param user_data Contexte transmis au callback.
  * @return 0 en cas de succès, ou un code -errno en cas d'erreur.
@@ -60,5 +60,13 @@ int trf_send_file(int sockfd, const char *local_path, bool compress,
  */
 int trf_recv_file(int sockfd, const char *dest_path,
                   trf_progress_cb cb, void *user_data);
+
+/** @brief Envoie les entrées d'un dossier au format de protocol.h. */
+int trf_send_dir(int sockfd, const char *path, bool compress,
+                 trf_progress_cb cb, void *user_data);
+
+/** @brief Reçoit un dossier dans une destination neuve ou vide. */
+int trf_recv_dir(int sockfd, const char *path,
+                 trf_progress_cb cb, void *user_data);
 
 #endif /* TRANSFER_H */
