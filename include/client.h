@@ -25,9 +25,19 @@ typedef struct {
     bool compress;
 } cli_options_t;
 
+typedef struct {
+    uint8_t type;
+    uint64_t size;
+    char *name;
+} cli_entry_t;
+
 int cli_parse_args(int argc, char **argv, cli_options_t *opts);
 void cli_print_usage(const char *prog);
 int cli_connect(const cli_options_t *opts);
 int cli_run_batch(const cli_options_t *opts);
+int cli_list(int sock, const char *path, cli_entry_t **entries,
+             uint32_t *count);
+void cli_free_entries(cli_entry_t *entries, uint32_t count);
+void cli_disconnect(int *sock);
 
 #endif

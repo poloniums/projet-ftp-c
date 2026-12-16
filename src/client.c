@@ -463,3 +463,102 @@ int cli_run_batch(const cli_options_t *opts) {
     net_close_socket(&sock);
     return ret;
 }
+
+#define CLI_MAX_ENTRIES 100000u
+
+void cli_free_entries(cli_entry_t *entries, uint32_t count) {
+    if (entries == NULL) {
+        return;
+    }
+    for (uint32_t i=0; i<count; ++i) {
+        free(entries[i].name);
+    }
+    free(entries);
+}
+
+void cli_disconnect(int *sock) {
+    if (sock == NULL || *sock < 0) {
+        return;
+    }
+    send_quit(*sock);
+    net_close_socket(sock);
+}
+
+int cli_list(int sock, const char *path, cli_entry_t **entries,
+             uint32_t *count) {
+    uint8_t cmd = cmd_list;
+    uint8_t status;
+    uint16_t net_len;
+    uint32_t net_count;
+    uint32_t total;
+    size_t path_len;
+    cli_entry_t *list;
+
+    if (path == NULL || entries == NULL || count == NULL) {
+        return -1;
+    }
+    *entries = NULL;
+    *count = 0;
+    path_len = strlen(path);
+    if (path_len > PROTO_MAX_PATH_LEN) {
+        return -1;
+    }
+    net_len = htons((uint16_t)path_len);
+    if (net_send_all(sock, &cmd, 1) != 1
+        || net_send_all(sock, &net_len, sizeof(net_len))
+               != (ssize_t)sizeof(net_len)
+        || (path_len > 0
+            && net_send_all(sock, path, path_len) != (ssize_t)path_len)
+        || net_recv_all(sock, &status, 1) != 1) {
+        return -1;
+    }
+    if (status != status_ok) {
+        return status;
+    }
+    if (net_recv_all(sock, &net_count, sizeof(net_count))
+        != (ssize_t)sizeof(net_count)) {
+        return -1;
+    }
+    total = ntohl(net_count);
+    if (total > CLI_MAX_ENTRIES) {
+        return -1;
+    }
+    if (total == 0) {
+        return 0;
+    }
+    list = calloc(total, sizeof(*list));
+    if (list == NULL) {
+        return -1;
+    }
+    for (uint32_t i=0; i<total; ++i) {
+        uint64_t net_size;
+        uint16_t net_name_len;
+        uint16_t name_len;
+
+        if (net_recv_all(sock, &list[i].type, 1) != 1
+            || net_recv_all(sock, &net_size, sizeof(net_size))
+                   != (ssize_t)sizeof(net_size)
+            || net_recv_all(sock, &net_name_len, sizeof(net_name_len))
+                   != (ssize_t)sizeof(net_name_len)) {
+            cli_free_entries(list, total);
+            return -1;
+        }
+        list[i].size = net_ntohll(net_size);
+        name_len = ntohs(net_name_len);
+        if (name_len == 0 || name_len > PROTO_MAX_NAME_LEN) {
+            cli_free_entries(list, total);
+            return -1;
+        }
+        list[i].name = malloc((size_t)name_len + 1);
+        if (list[i].name == NULL
+            || net_recv_all(sock, list[i].name, name_len)
+                   != (ssize_t)name_len) {
+            cli_free_entries(list, total);
+            return -1;
+        }
+        list[i].name[name_len] = '\0';
+    }
+    *entries = list;
+    *count = total;
+    return 0;
+}
