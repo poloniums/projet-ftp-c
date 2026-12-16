@@ -1,6 +1,8 @@
 #include <stdio.h>
+#include <unistd.h>
 #include "client.h"
 #include "protocol.h"
+#include "ui_ncurses.h"
 
 static int show_listing(const cli_options_t *opts) {
     cli_entry_t *entries = NULL;
@@ -26,6 +28,22 @@ static int show_listing(const cli_options_t *opts) {
     return 0;
 }
 
+static int run_interactive(const cli_options_t *opts) {
+    int sock;
+    int rc;
+
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+        return show_listing(opts);
+    }
+    sock = cli_connect(opts);
+    if (sock < 0) {
+        return 2;
+    }
+    rc = ui_run_arcade_menu(sock, opts);
+    cli_disconnect(&sock);
+    return rc == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     cli_options_t opts = {0};
     int ret = cli_parse_args(argc, argv, &opts);
@@ -35,7 +53,7 @@ int main(int argc, char **argv) {
         return ret < 0 ? 1 : 0;
     }
     if (opts.action == action_interactive) {
-        return show_listing(&opts);
+        return run_interactive(&opts);
     }
     return cli_run_batch(&opts);
 }
