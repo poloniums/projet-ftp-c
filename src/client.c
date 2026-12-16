@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 #include "client.h"
 #include "network.h"
 #include "protocol.h"
+#include "transfer.h"
 
 void cli_print_usage(const char *prog) {
     fprintf(stderr,
@@ -236,38 +238,228 @@ int cli_connect(const cli_options_t *opts) {
     return sock;
 }
 
-int cli_run_batch(const cli_options_t *opts) {
-    const char *path;
-    int sock;
+#define EXIT_CONNECT 2
+#define EXIT_ITEM 3
+#define EXIT_UNSUPPORTED 4
+#define EXIT_TRANSFER 5
+
+typedef int (*item_fn_t)(int sock, const char *path);
+
+static const char *status_text(int status) {
+    switch (status) {
+    case status_err_auth:
+        return "authentification refusee";
+    case status_err_io:
+        return "erreur cote serveur";
+    case status_err_noent:
+        return "element introuvable";
+    case status_err_perm:
+        return "droits insuffisants ou chemin interdit";
+    default:
+        return "erreur inconnue";
+    }
+}
+
+static const char *base_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+
+    return slash != NULL ? slash + 1 : path;
+}
+
+static int send_path_request(int sock, uint8_t cmd, const char *path) {
+    size_t path_len;
+    uint8_t flags = 0;
+    uint16_t net_len;
+    uint8_t status;
+
+    if (path == NULL) {
+        return -1;
+    }
+    path_len = strlen(path);
+    if (path_len == 0 || path_len > PROTO_MAX_PATH_LEN) {
+        fprintf(stderr, "Chemin invalide : %s\n", path);
+        return -1;
+    }
+    net_len = htons((uint16_t)path_len);
+    if (net_send_all(sock, &cmd, 1) != 1
+        || net_send_all(sock, &flags, 1) != 1
+        || net_send_all(sock, &net_len, sizeof(net_len))
+               != (ssize_t)sizeof(net_len)
+        || net_send_all(sock, path, path_len) != (ssize_t)path_len
+        || net_recv_all(sock, &status, 1) != 1) {
+        fprintf(stderr, "Echange avec le serveur interrompu\n");
+        return -1;
+    }
+    return status;
+}
+
+static int remove_one(int sock, const char *path) {
+    int status = send_request(sock, cmd_remove, path, PROTO_MAX_PATH_LEN);
+
+    if (status < 0) {
+        return EXIT_TRANSFER;
+    }
+    if (status != status_ok) {
+        fprintf(stderr, "Suppression de %s refusee : %s\n", path,
+                status_text(status));
+        return EXIT_ITEM;
+    }
+    printf("Supprime : %s\n", path);
+    return 0;
+}
+
+static int upload_one(int sock, const char *local_path) {
+    struct stat st;
+    const char *name;
+    uint8_t final_status;
     int status;
+    int rc;
+
+    if (stat(local_path, &st) != 0 || access(local_path, R_OK) != 0) {
+        fprintf(stderr, "%s : %s\n", local_path, strerror(errno));
+        return EXIT_ITEM;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        fprintf(stderr, "%s : les dossiers ne sont pas encore supportes\n",
+                local_path);
+        return EXIT_UNSUPPORTED;
+    }
+    name = base_name(local_path);
+    status = send_path_request(sock, cmd_upload, name);
+    if (status < 0) {
+        return EXIT_TRANSFER;
+    }
+    if (status != status_ok) {
+        fprintf(stderr, "Envoi de %s refuse : %s\n", name, status_text(status));
+        return EXIT_ITEM;
+    }
+    rc = trf_send_file(sock, local_path, false, NULL, NULL);
+    if (rc < 0) {
+        fprintf(stderr, "Envoi de %s interrompu : %s\n", name, strerror(-rc));
+        return EXIT_TRANSFER;
+    }
+    if (net_recv_all(sock, &final_status, 1) != 1 || final_status != status_ok) {
+        fprintf(stderr, "Le serveur n'a pas valide l'envoi de %s\n", name);
+        return EXIT_TRANSFER;
+    }
+    printf("Envoye : %s (%lld octets)\n", name, (long long)st.st_size);
+    return 0;
+}
+
+static int download_one(int sock, const char *item, const char *dest_dir) {
+    char dest[PROTO_MAX_PATH_LEN + 256];
+    const char *name = base_name(item);
+    uint64_t net_total;
+    uint64_t total_size;
+    int status;
+    int len;
+    int rc;
+
+    len = snprintf(dest, sizeof(dest), "%s/%s", dest_dir, name);
+    if (*name == '\0' || len < 0 || (size_t)len >= sizeof(dest)) {
+        fprintf(stderr, "Element invalide : %s\n", item);
+        return EXIT_ITEM;
+    }
+    status = send_path_request(sock, cmd_download, item);
+    if (status < 0) {
+        return EXIT_TRANSFER;
+    }
+    if (status != status_ok) {
+        fprintf(stderr, "Telechargement de %s refuse : %s\n", item,
+                status_text(status));
+        return EXIT_ITEM;
+    }
+    if (net_recv_all(sock, &net_total, sizeof(net_total))
+        != (ssize_t)sizeof(net_total)) {
+        fprintf(stderr, "Taille du fichier non recue\n");
+        return EXIT_TRANSFER;
+    }
+    total_size = net_ntohll(net_total);
+    rc = trf_recv_file(sock, dest, NULL, NULL);
+    if (rc < 0) {
+        fprintf(stderr, "Reception de %s impossible : %s\n", item,
+                strerror(-rc));
+        return EXIT_TRANSFER;
+    }
+    printf("Telecharge : %s (%llu octets)\n", dest,
+           (unsigned long long)total_size);
+    return 0;
+}
+
+static int run_items(int sock, const cli_options_t *opts, item_fn_t fn) {
     int ret = 0;
+    int rc;
+
+    if (opts->source != NULL) {
+        rc = fn(sock, opts->source);
+        if (rc != 0) {
+            ret = rc;
+        }
+        if (rc == EXIT_TRANSFER) {
+            return ret;
+        }
+    }
+    for (int i=0; i<opts->item_count; ++i) {
+        rc = fn(sock, opts->items[i]);
+        if (rc != 0) {
+            ret = rc;
+            if (rc == EXIT_TRANSFER) {
+                break;
+            }
+        }
+    }
+    return ret;
+}
+
+static int run_download(int sock, const cli_options_t *opts) {
+    const char *dest_dir = opts->source != NULL ? opts->source : ".";
+    int ret = 0;
+    int rc;
+
+    for (int i=0; i<opts->item_count; ++i) {
+        rc = download_one(sock, opts->items[i], dest_dir);
+        if (rc != 0) {
+            ret = rc;
+            if (rc == EXIT_TRANSFER) {
+                break;
+            }
+        }
+    }
+    return ret;
+}
+
+int cli_run_batch(const cli_options_t *opts) {
+    int sock;
+    int ret;
 
     if (opts == NULL) {
         return 1;
     }
+    if (opts->compress && opts->action == action_upload) {
+        fprintf(stderr, "Compression -z pas encore supportee\n");
+        return EXIT_UNSUPPORTED;
+    }
     sock = cli_connect(opts);
     if (sock < 0) {
-        return 2;
+        return EXIT_CONNECT;
     }
     switch (opts->action) {
     case action_remove:
-        path = opts->source != NULL ? opts->source : opts->items[0];
-        status = send_request(sock, cmd_remove, path, PROTO_MAX_PATH_LEN);
-        if (status != status_ok) {
-            fprintf(stderr, "Suppression refusee (statut %d)\n", status);
-            ret = 3;
-        }
+        ret = run_items(sock, opts, remove_one);
         break;
     case action_upload:
+        ret = run_items(sock, opts, upload_one);
+        break;
     case action_download:
-        fprintf(stderr, "Transfert pas encore branche\n");
-        ret = 4;
+        ret = run_download(sock, opts);
         break;
     default:
         ret = 1;
         break;
     }
-    send_quit(sock);
+    if (ret != EXIT_TRANSFER) {
+        send_quit(sock);
+    }
     net_close_socket(&sock);
     return ret;
 }
