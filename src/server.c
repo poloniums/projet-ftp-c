@@ -1,8 +1,12 @@
+/**
+ * @file server.c
+ * @brief Implémentation de la logique métier du serveur FTP (commandes, résolution de chemins, authentification).
+ */
+
 #define _XOPEN_SOURCE 700
 
 #include "network.h"
 #include "protocol.h"
-#include "server.h"
 #include "network.h"
 #include "protocol.h"
 #include "server.h"
@@ -112,6 +116,10 @@ static int set_recv_timeout(int sockfd, time_t seconds) {
 static bool constant_time_password_equal(const uint8_t *received,
                                          size_t recv_len,
                                          const char *expected) {
+
+    if (expected == NULL || received == NULL) {
+    return false;
+}
     size_t exp_len = strlen(expected);
     uint8_t diff = (recv_len != exp_len) ? 1u : 0u;
 
@@ -166,6 +174,11 @@ static enum proto_status errno_to_proto_status(int err) {
  * @return true si resolved est égal à root ou contenu dans root, false sinon.
  */
 static bool is_path_within_root(const char *root, const char *resolved) {
+
+    if (root == NULL || resolved == NULL) {
+    return false;
+    }
+
     size_t root_len = strlen(root);
 
     if (strcmp(root, "/") == 0) {
@@ -179,15 +192,6 @@ static bool is_path_within_root(const char *root, const char *resolved) {
     return false;
 }
 
-/**
- * @brief Résout et valide un chemin relatif à l'intérieur du répertoire racine.
- *
- * @param root Chemin canonique du répertoire racine du serveur (non NULL).
- * @param rel_path Chemin relatif demandé par le client (non NULL).
- * @param out Tampon recevant le chemin absolu canonique (non NULL).
- * @param out_size Taille totale du tampon out en octets.
- * @return 0 si le chemin est valide et confiné dans root, -1 sinon.
- */
 /**
  * @brief Résout et valide un chemin relatif à l'intérieur du répertoire racine.
  *
@@ -535,6 +539,11 @@ static bool inspect_dir_entry(const char *dir_path,
                               const char *name,
                               uint8_t *type_out,
                               uint64_t *size_out) {
+    
+    if (dir_path == NULL || name == NULL || type_out == NULL || size_out == NULL) {
+        return -1;
+    }
+    
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         return false;
     }
@@ -590,6 +599,10 @@ static bool inspect_dir_entry(const char *dir_path,
  *         -1 en cas d'erreur réseau fatale nécessitant la fermeture de session.
  */
 static int handle_cmd_list(int client_fd, const srv_config_t *cfg) {
+    if (client_fd < 0 || cfg == NULL || cfg->root == NULL) {
+        return -1;
+    }
+    
     uint16_t net_path_len = 0;
     if (net_recv_all(client_fd, &net_path_len, sizeof(net_path_len)) != (ssize_t)sizeof(net_path_len)) {
         return -1;
@@ -791,6 +804,11 @@ int srv_authenticate(int client_fd, const srv_config_t *cfg) {
  * @param dst_size Taille totale du tampon dst en octets (> 0).
  */
 static void sanitize_path_for_log(const char *src, char *dst, size_t dst_size) {
+
+    if (src == NULL || dst == NULL || dst_size == 0) {
+        return;
+    }
+
     size_t i = 0;
     for (; i + 1 < dst_size && src[i] != '\0'; ++i) {
         unsigned char c = (unsigned char)src[i];

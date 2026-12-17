@@ -1,3 +1,8 @@
+/**
+ * @file test_remove.c
+ * @brief Tests unitaires et d'intégration pour la commande de suppression (REMOVE).
+ */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include "network.h"
@@ -28,6 +33,9 @@
  * @return true si lstat() réussit, false sinon.
  */
 static bool path_exists_lstat(const char *path) {
+    if (path == NULL) {
+       return -1;
+    }
     struct stat st;
     return lstat(path, &st) == 0;
 }
@@ -40,6 +48,9 @@ static bool path_exists_lstat(const char *path) {
  * @return 0 en cas de succès, -1 sinon.
  */
 static int client_auth(int sockfd, const char *password) {
+    if (password == NULL) {
+       return -1;
+    }
     uint8_t cmd = (uint8_t)cmd_auth;
     uint16_t pass_len = (uint16_t)strlen(password);
     uint16_t net_len = htons(pass_len);
@@ -67,6 +78,9 @@ static int client_auth(int sockfd, const char *password) {
  * @return 0 si l'échange réseau s'est déroulé normalement, -1 en cas d'erreur socket.
  */
 static int client_send_remove(int sockfd, const char *rel_path, uint8_t *status_out) {
+    if (rel_path == NULL || status_out == NULL) {
+       return -1;
+    }
     uint8_t cmd = (uint8_t)cmd_remove;
     size_t len = strlen(rel_path);
     TEST_ASSERT(len <= UINT16_MAX, "chemin trop long pour uint16_t");
@@ -162,6 +176,12 @@ static int client_quit(int sockfd) {
  * @return EXIT_SUCCESS si tous les tests passent, EXIT_FAILURE sinon.
  */
 int main(int argc, char *argv[]) {
+    char *endptr = NULL;
+    errno = 0;
+    unsigned long port_val = strtoul(argv[1], &endptr, 10);
+    if (errno != 0 || endptr == argv[1] || *endptr != '\0' || port_val == 0 || port_val > 65535) {
+        return EXIT_FAILURE;
+    }
     if (argc != 5) {
         fprintf(stderr, "Usage : %s <port> <password> <root_dir> <outside_dir>\n", argv[0]);
         return EXIT_FAILURE;

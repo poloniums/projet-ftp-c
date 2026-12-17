@@ -1,3 +1,8 @@
+/**
+ * @file network.h
+ * @brief Interface publique des fonctions et constantes réseau TCP.
+ */
+
 #ifndef NETWORK_H
 #define NETWORK_H
 
