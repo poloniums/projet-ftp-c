@@ -1,3 +1,12 @@
+/**
+ * @file client.c
+ * @brief Client FTP en ligne de commande : options, connexion et mode batch.
+ *
+ * Ce module analyse les arguments, ouvre la session authentifiée avec le
+ * serveur, exécute les actions du mode batch (-u, -d, -r) et fournit la
+ * récupération d'un listing distant utilisée par l'interface ncurses.
+ */
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <getopt.h>
@@ -12,6 +21,11 @@
 #include "protocol.h"
 #include "transfer.h"
 
+/**
+ * @brief Affiche l'aide d'utilisation du client sur la sortie d'erreur.
+ *
+ * @param prog Nom du programme tel que saisi (argv[0]).
+ */
 void cli_print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s -s serveur [options] [elements...]\n"
@@ -28,6 +42,13 @@ void cli_print_usage(const char *prog) {
             prog, DEFAULT_PORT);
 }
 
+/**
+ * @brief Convertit une chaîne en numéro de port TCP valide.
+ *
+ * @param str Chaîne décimale à convertir.
+ * @param port Reçoit le port converti en cas de succès.
+ * @return 0 en cas de succès, -1 si la chaîne n'est pas un port valide.
+ */
 static int parse_port(const char *str, uint16_t *port) {
     char *end = NULL;
     long value;
@@ -43,6 +64,13 @@ static int parse_port(const char *str, uint16_t *port) {
     return 0;
 }
 
+/**
+ * @brief Enregistre l'action demandée et refuse les actions incompatibles.
+ *
+ * @param opts Options à mettre à jour.
+ * @param action Action demandée.
+ * @return 0 en cas de succès, -1 si une autre action a déjà été choisie.
+ */
 static int set_action(cli_options_t *opts, cli_action_t action) {
     if (opts->action != action_none && opts->action != action) {
         fprintf(stderr, "Une seule action a la fois (-u, -d, -r, -i)\n");
@@ -52,6 +80,18 @@ static int set_action(cli_options_t *opts, cli_action_t action) {
     return 0;
 }
 
+/**
+ * @brief Analyse la ligne de commande et remplit les options du client.
+ *
+ * Sans action explicite, -z seul équivaut à un envoi compressé et l'absence
+ * d'option lance le mode interactif. Les éléments restants (arguments
+ * positionnels) sont pointés par opts->items sans être copiés.
+ *
+ * @param argc Nombre d'arguments.
+ * @param argv Tableau des arguments.
+ * @param opts Options à remplir, initialisées à zéro par l'appelant.
+ * @return 0 en cas de succès, 1 si l'aide est demandée, -1 en cas d'erreur.
+ */
 int cli_parse_args(int argc, char **argv, cli_options_t *opts) {
     static const struct option long_opts[] = {
         {"help", no_argument, NULL, 'h'},
@@ -139,6 +179,13 @@ int cli_parse_args(int argc, char **argv, cli_options_t *opts) {
     return 0;
 }
 
+/**
+ * @brief Lit le mot de passe au clavier, sans écho si l'entrée est un terminal.
+ *
+ * @param buf Tampon qui reçoit le mot de passe (sans le retour à la ligne).
+ * @param size Taille du tampon en octets.
+ * @return 0 en cas de succès, -1 si la lecture échoue.
+ */
 static int read_password(char *buf, size_t size) {
     struct termios old_term;
     struct termios new_term;
@@ -168,6 +215,17 @@ static int read_password(char *buf, size_t size) {
     return 0;
 }
 
+/**
+ * @brief Envoie une commande suivie d'un texte et lit l'octet de statut.
+ *
+ * Format : commande (1 octet), longueur du texte (uint16 big-endian), texte.
+ *
+ * @param sock Socket connectée au serveur.
+ * @param cmd Code de la commande.
+ * @param text Texte à envoyer (mot de passe ou chemin), non NULL.
+ * @param max_len Longueur maximale autorisée pour le texte.
+ * @return Le statut renvoyé par le serveur (>= 0), ou -1 en cas d'erreur.
+ */
 static int send_request(int sock, uint8_t cmd, const char *text,
                         size_t max_len) {
     size_t text_len;
@@ -194,6 +252,13 @@ static int send_request(int sock, uint8_t cmd, const char *text,
     return status;
 }
 
+/**
+ * @brief Prévient le serveur de la fin de session (commande cmd_quit).
+ *
+ * Les erreurs sont ignorées : la session se termine de toute façon.
+ *
+ * @param sock Socket connectée au serveur.
+ */
 static void send_quit(int sock) {
     uint8_t cmd = cmd_quit;
     uint8_t status;
@@ -203,6 +268,15 @@ static void send_quit(int sock) {
     }
 }
 
+/**
+ * @brief Se connecte au serveur et s'authentifie.
+ *
+ * Le mot de passe est demandé au clavier (sans écho) s'il n'est pas fourni
+ * avec -p.
+ *
+ * @param opts Options du client (serveur, port, mot de passe), non NULL.
+ * @return La socket authentifiée (>= 0), ou -1 en cas d'erreur.
+ */
 int cli_connect(const cli_options_t *opts) {
     char password[PROTO_MAX_PASS_LEN + 2];
     const char *pass;
@@ -238,13 +312,24 @@ int cli_connect(const cli_options_t *opts) {
     return sock;
 }
 
+/** Code de sortie : connexion ou authentification impossible. */
 #define EXIT_CONNECT 2
+/** Code de sortie : élément refusé ou introuvable. */
 #define EXIT_ITEM 3
+/** Code de sortie : fonctionnalité pas encore supportée (-z, dossiers). */
 #define EXIT_UNSUPPORTED 4
+/** Code de sortie : transfert interrompu, session inutilisable. */
 #define EXIT_TRANSFER 5
 
+/** @brief Type des fonctions qui traitent un élément (envoi, suppression). */
 typedef int (*item_fn_t)(int sock, const char *path);
 
+/**
+ * @brief Traduit un statut d'erreur du protocole en message lisible.
+ *
+ * @param status Statut renvoyé par le serveur.
+ * @return Un texte constant décrivant l'erreur.
+ */
 static const char *status_text(int status) {
     switch (status) {
     case status_err_auth:
@@ -260,12 +345,29 @@ static const char *status_text(int status) {
     }
 }
 
+/**
+ * @brief Renvoie le nom de fichier d'un chemin (partie après le dernier '/').
+ *
+ * @param path Chemin non NULL.
+ * @return Pointeur vers le nom, à l'intérieur de path (aucune copie).
+ */
 static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
 
     return slash != NULL ? slash + 1 : path;
 }
 
+/**
+ * @brief Envoie une requête de transfert (flags à 0, longueur, chemin).
+ *
+ * Format : commande (1 octet), flags (1 octet), longueur du chemin
+ * (uint16 big-endian), chemin. Lit ensuite l'octet de statut.
+ *
+ * @param sock Socket connectée au serveur.
+ * @param cmd Code de la commande (cmd_upload ou cmd_download).
+ * @param path Chemin demandé, non NULL.
+ * @return Le statut renvoyé par le serveur (>= 0), ou -1 en cas d'erreur.
+ */
 static int send_path_request(int sock, uint8_t cmd, const char *path) {
     size_t path_len;
     uint8_t flags = 0;
@@ -293,6 +395,14 @@ static int send_path_request(int sock, uint8_t cmd, const char *path) {
     return status;
 }
 
+/**
+ * @brief Supprime un élément sur le serveur.
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param path Chemin de l'élément sur le serveur.
+ * @return 0 en cas de succès, EXIT_ITEM si le serveur refuse,
+ *         EXIT_TRANSFER si l'échange est interrompu.
+ */
 static int remove_one(int sock, const char *path) {
     int status = send_request(sock, cmd_remove, path, PROTO_MAX_PATH_LEN);
 
@@ -308,6 +418,16 @@ static int remove_one(int sock, const char *path) {
     return 0;
 }
 
+/**
+ * @brief Envoie un fichier local vers la racine du serveur.
+ *
+ * Les dossiers ne sont pas encore supportés.
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param local_path Chemin du fichier local.
+ * @return 0 en cas de succès, EXIT_ITEM (fichier illisible ou refusé),
+ *         EXIT_UNSUPPORTED (dossier) ou EXIT_TRANSFER (échange interrompu).
+ */
 static int upload_one(int sock, const char *local_path) {
     struct stat st;
     const char *name;
@@ -346,6 +466,15 @@ static int upload_one(int sock, const char *local_path) {
     return 0;
 }
 
+/**
+ * @brief Télécharge un élément du serveur dans un dossier local.
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param item Chemin de l'élément sur le serveur.
+ * @param dest_dir Dossier local de destination.
+ * @return 0 en cas de succès, EXIT_ITEM (nom invalide ou refus du serveur)
+ *         ou EXIT_TRANSFER (échange interrompu).
+ */
 static int download_one(int sock, const char *item, const char *dest_dir) {
     char dest[PROTO_MAX_PATH_LEN + 256];
     const char *name = base_name(item);
@@ -386,6 +515,17 @@ static int download_one(int sock, const char *item, const char *dest_dir) {
     return 0;
 }
 
+/**
+ * @brief Applique une fonction à la source (-f) puis à chaque élément.
+ *
+ * Continue après une erreur d'élément et garde le dernier code d'erreur ;
+ * s'arrête dès que le transfert est interrompu (EXIT_TRANSFER).
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param opts Options du client.
+ * @param fn Fonction appliquée à chaque élément.
+ * @return 0 si tout a réussi, sinon le dernier code d'erreur rencontré.
+ */
 static int run_items(int sock, const cli_options_t *opts, item_fn_t fn) {
     int ret = 0;
     int rc;
@@ -411,6 +551,15 @@ static int run_items(int sock, const cli_options_t *opts, item_fn_t fn) {
     return ret;
 }
 
+/**
+ * @brief Télécharge chaque élément indiqué dans le dossier de destination.
+ *
+ * Le dossier de destination est la valeur de -f, ou le dossier courant.
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param opts Options du client.
+ * @return 0 si tout a réussi, sinon le dernier code d'erreur rencontré.
+ */
 static int run_download(int sock, const cli_options_t *opts) {
     const char *dest_dir = opts->source != NULL ? opts->source : ".";
     int ret = 0;
@@ -428,6 +577,15 @@ static int run_download(int sock, const cli_options_t *opts) {
     return ret;
 }
 
+/**
+ * @brief Exécute l'action demandée en mode batch (-u, -d ou -r).
+ *
+ * @param opts Options du client, non NULL.
+ * @return 0 en cas de succès, 1 pour une erreur d'usage, 2 si la connexion
+ *         échoue, 3 si un élément est refusé ou introuvable, 4 pour une
+ *         fonctionnalité pas encore supportée, 5 si un transfert est
+ *         interrompu.
+ */
 int cli_run_batch(const cli_options_t *opts) {
     int sock;
     int ret;
@@ -464,8 +622,15 @@ int cli_run_batch(const cli_options_t *opts) {
     return ret;
 }
 
+/** Nombre maximal d'entrées acceptées dans un listing distant. */
 #define CLI_MAX_ENTRIES 100000u
 
+/**
+ * @brief Libère un tableau d'entrées de listing et leurs noms.
+ *
+ * @param entries Tableau à libérer (peut être NULL).
+ * @param count Nombre d'entrées du tableau.
+ */
 void cli_free_entries(cli_entry_t *entries, uint32_t count) {
     if (entries == NULL) {
         return;
@@ -476,6 +641,13 @@ void cli_free_entries(cli_entry_t *entries, uint32_t count) {
     free(entries);
 }
 
+/**
+ * @brief Termine la session proprement et ferme la socket.
+ *
+ * Sans effet si sock est NULL ou si la socket est déjà fermée.
+ *
+ * @param sock Adresse de la socket, remise à -1 après fermeture.
+ */
 void cli_disconnect(int *sock) {
     if (sock == NULL || *sock < 0) {
         return;
@@ -484,6 +656,19 @@ void cli_disconnect(int *sock) {
     net_close_socket(sock);
 }
 
+/**
+ * @brief Récupère le listing d'un dossier du serveur (commande cmd_list).
+ *
+ * Le tableau renvoyé appartient à l'appelant, qui le libère avec
+ * cli_free_entries().
+ *
+ * @param sock Socket connectée et authentifiée.
+ * @param path Dossier à lister, relatif à la racine ("" pour la racine).
+ * @param entries Reçoit le tableau d'entrées (NULL si le dossier est vide).
+ * @param count Reçoit le nombre d'entrées.
+ * @return 0 en cas de succès, le statut d'erreur du serveur (> 0) s'il
+ *         refuse, ou -1 en cas d'erreur de communication ou de format.
+ */
 int cli_list(int sock, const char *path, cli_entry_t **entries,
              uint32_t *count) {
     uint8_t cmd = cmd_list;
