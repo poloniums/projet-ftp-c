@@ -1,3 +1,8 @@
+/**
+ * @file server.h
+ * @brief Déclarations publiques et configuration du serveur FTP.
+ */
+
 #ifndef SERVER_H
 #define SERVER_H
 

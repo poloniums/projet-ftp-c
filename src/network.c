@@ -1,3 +1,8 @@
+/**
+ * @file network.c
+ * @brief Implémentation des primitives réseau TCP bas niveau (sockets, écoute, connexion, fermeture).
+ */
+
 #include "network.h"
 
 #include <arpa/inet.h>

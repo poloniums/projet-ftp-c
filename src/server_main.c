@@ -1,3 +1,8 @@
+/**
+ * @file server_main.c
+ * @brief Point d'entrée du serveur FTP et analyse des arguments en ligne de commande.
+ */
+
 #define _XOPEN_SOURCE 700
 
 #include "network.h"
@@ -172,6 +177,10 @@ static int validate_and_resolve_root(const char *path, char **canonical_out) {
  * @return 0 si succès, 1 si --help a été demandé, -1 en cas d'erreur.
  */
 static int parse_args(int argc, char *argv[], srv_config_t *cfg) {
+    if (argv == NULL || argv[0] == NULL) {
+       return -1;
+    }
+
     static const struct option long_opts[] = {
         { "help",     no_argument,       NULL, 'h' },
         { "port",     required_argument, NULL, 'P' },
@@ -191,6 +200,9 @@ static int parse_args(int argc, char *argv[], srv_config_t *cfg) {
                 return 1;
 
             case 'P':
+                if (optarg == NULL) {
+                    return -1;
+                }
                 if (parse_port(optarg, &cfg->port) < 0) {
                     fprintf(stderr, "Erreur : port invalide '%s' (attendu : 1 a 65535).\n",
                             optarg);
@@ -199,6 +211,9 @@ static int parse_args(int argc, char *argv[], srv_config_t *cfg) {
                 break;
 
             case 'p': {
+                if (optarg == NULL) {
+                    return -1;
+            }
                 size_t pass_len = strlen(optarg);
                 if (pass_len == 0 || pass_len > PROTO_MAX_PASS_LEN) {
                     fprintf(stderr,
@@ -207,8 +222,11 @@ static int parse_args(int argc, char *argv[], srv_config_t *cfg) {
                     return -1;
                 }
                 /* Si -p est passé deux fois, on libère l'ancienne valeur */
-                srv_config_free(cfg);
-                srv_config_init(cfg);
+                if (cfg->password != NULL) {
+                    memset(cfg->password, 0, strlen(cfg->password));
+                    free(cfg->password);
+                    cfg->password = NULL;
+                }
                 cfg->password = dup_string(optarg);
                 if (cfg->password == NULL) {
                     perror("malloc");
