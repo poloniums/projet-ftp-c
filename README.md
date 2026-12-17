@@ -60,6 +60,7 @@ Deux panneaux : fichiers locaux et fichiers du serveur (80x24 minimum).
 
 ### Valgrind
 
+Mode batch (`-u`, `-d`, `-r`) : 0 erreur, aucun bloc non libéré.
 Mode interactif : 0 octet « definitely lost » et « indirectly lost ». Les
 blocs « possibly lost » et « still reachable » viennent de ncurses
 (`libtinfo`) et ne sont pas des fuites du programme.
