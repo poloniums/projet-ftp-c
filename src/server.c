@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 /** @brief Délai maximal (en secondes) accordé au client pour s'authentifier. */
@@ -1220,14 +1221,22 @@ int srv_run(const srv_config_t *cfg) {
     }
 
     if (cfg->multi) {
-        fprintf(stderr,
-                "[Serveur] Avertissement : --multi non actif sur ce jalon, execution en mode mono-client.\n");
+        printf("[Serveur] Mode multi-clients actif (fork).\n");
+    } else {
+        printf("[Serveur] Mode mono-client actif.\n");
     }
 
     printf("[Serveur] En ecoute sur le port %u (racine : '%s').\n",
            (unsigned int)cfg->port, cfg->root);
 
     while (!g_stop_requested) {
+        /* Nettoyage des éventuels processus fils terminés (anti-zombies) */
+        if (cfg->multi) {
+            while (waitpid(-1, NULL, WNOHANG) > 0) {
+                /* Rien à faire, le fils est récolté */
+            }
+        }
+
         struct sockaddr_in client_addr;
         socklen_t addr_len = sizeof(client_addr);
 
@@ -1249,14 +1258,36 @@ int srv_run(const srv_config_t *cfg) {
         printf("[Serveur] Client connecte depuis %s:%u.\n",
                client_ip, (unsigned int)ntohs(client_addr.sin_port));
 
-        /* TODO (Jalon multi-clients) : si cfg->multi, deleguer srv_handle_client() a un pthread/fork */
-        (void)srv_handle_client(client_fd, cfg);
-
-        net_close_socket(&client_fd);
-        printf("[Serveur] Session client fermee.\n");
+        if (cfg->multi) {
+            pid_t pid = fork();
+            if (pid < 0) {
+                perror("fork");
+                net_close_socket(&client_fd);
+                continue;
+            }
+            if (pid == 0) {
+                /* Processus fils : n'a pas besoin de la socket d'écoute */
+                net_close_socket(&server_fd);
+                (void)srv_handle_client(client_fd, cfg);
+                net_close_socket(&client_fd);
+                printf("[Serveur] Session client (PID %ld) fermee.\n", (long)getpid());
+                _exit(0);
+            }
+            /* Processus père : ferme sa copie de client_fd et retourne sur accept() */
+            net_close_socket(&client_fd);
+        } else {
+            (void)srv_handle_client(client_fd, cfg);
+            net_close_socket(&client_fd);
+            printf("[Serveur] Session client fermee.\n");
+        }
     }
 
     printf("\n[Serveur] Signal d'arret recu, fermeture propre...\n");
+    /* Récolte finale des fils restants si mode multi-clients */
+    if (cfg->multi) {
+        while (waitpid(-1, NULL, 0) > 0) {
+        }
+    }
     net_close_socket(&server_fd);
     return 0;
 }
