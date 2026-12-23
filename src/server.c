@@ -7,8 +7,6 @@
 
 #include "network.h"
 #include "protocol.h"
-#include "network.h"
-#include "protocol.h"
 #include "server.h"
 #include "transfer.h"
 

@@ -18,12 +18,12 @@
 #include <sys/stat.h>
 
 /** @brief Macro d'assertion de test affichant la ligne et la raison en cas d'échec. */
-#define TEST_ASSERT(cond, msg)                                                      \
-    do {                                                                            \
-        if (!(cond)) {                                                              \
-            fprintf(stderr, "[ECHEC] %s:%d : %s\n", __FILE__, __LINE__, (msg));     \
-            return -1;                                                              \
-        }                                                                           \
+#define TEST_ASSERT(cond, msg)                                                 \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "[ECHEC] %s\n", (msg));                            \
+            goto cleanup;                                                      \
+        }                                                                      \
     } while (0)
 
 /**
@@ -176,18 +176,19 @@ static int client_quit(int sockfd) {
  * @return EXIT_SUCCESS si tous les tests passent, EXIT_FAILURE sinon.
  */
 int main(int argc, char *argv[]) {
+    if (argc != 5) {
+        fprintf(stderr, "Usage : %s <port> <password> <root_dir> <outside_dir>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
     char *endptr = NULL;
     errno = 0;
     unsigned long port_val = strtoul(argv[1], &endptr, 10);
     if (errno != 0 || endptr == argv[1] || *endptr != '\0' || port_val == 0 || port_val > 65535) {
         return EXIT_FAILURE;
     }
-    if (argc != 5) {
-        fprintf(stderr, "Usage : %s <port> <password> <root_dir> <outside_dir>\n", argv[0]);
-        return EXIT_FAILURE;
-    }
 
-    uint16_t port = (uint16_t)strtoul(argv[1], NULL, 10);
+    uint16_t port = (uint16_t)port_val;
     const char *password = argv[2];
     const char *root_dir = argv[3];
     const char *outside_dir = argv[4];
